@@ -4,120 +4,267 @@ namespace App\Http\Controllers;
 
 use App\Http\Requests\CheckoutRequest;
 use App\Models\Order;
+use App\Models\OrderItem;
 use App\Models\Product;
 use App\Models\ShippingService;
 use App\Models\StockMovement;
-use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
-use Illuminate\Validation\ValidationException;
-use Illuminate\View\View;
 
 class CheckoutController extends Controller
 {
-    public function index(Request $request): View|RedirectResponse
+    public function index(Request $request)
     {
         $cart = $request->session()->get('cart', []);
-        if ($cart === []) {
-            return redirect()->route('cart.index')->with('error', 'Keranjang masih kosong.');
+
+        if (empty($cart)) {
+            return redirect()->route('cart.index')->with('error', 'Keranjang belanja masih kosong.');
         }
 
         $products = Product::whereIn('id', array_keys($cart))->get()->keyBy('id');
+
         $items = collect();
         $subtotal = 0;
 
-        foreach ($cart as $productId => $quantity) {
+        foreach ($cart as $productId => $itemData) {
             $product = $products->get($productId);
-            if (! $product) {
+            if (!$product) {
                 continue;
             }
+
+            $quantity = is_array($itemData)
+                ? (int) ($itemData['quantity'] ?? $itemData['qty'] ?? 1)
+                : (int) $itemData;
+
+            if ($quantity <= 0) {
+                continue;
+            }
+
             $lineTotal = (float) $product->price * $quantity;
             $subtotal += $lineTotal;
+
             $items->push(compact('product', 'quantity', 'lineTotal'));
         }
 
-        return view('checkout.index', [
-            'items' => $items,
-            'subtotal' => $subtotal,
-            'shippingServices' => ShippingService::where('is_active', true)->orderBy('courier')->get(),
-        ]);
-    }
-
-    public function store(CheckoutRequest $request): RedirectResponse
-    {
-        $cart = $request->session()->get('cart', []);
-        if ($cart === []) {
-            return redirect()->route('cart.index')->with('error', 'Keranjang masih kosong.');
+        if ($items->isEmpty()) {
+            return redirect()->route('cart.index')->with('error', 'Produk di keranjang tidak tersedia.');
         }
 
-        $order = DB::transaction(function () use ($request, $cart) {
-            $shipping = ShippingService::whereKey($request->integer('shipping_service_id'))
-                ->where('is_active', true)
-                ->firstOrFail();
+        $checkoutToken = (string) Str::uuid();
+        $request->session()->put('checkout_token', $checkoutToken);
 
-            $lockedProducts = Product::whereIn('id', array_keys($cart))
+        $shippingServices = $this->resolveShippingServices();
+
+        return view('checkout.index', compact('items', 'subtotal', 'shippingServices', 'checkoutToken'));
+    }
+
+    public function store(CheckoutRequest $request)
+    {
+        $cart = $request->session()->get('cart', []);
+
+        if (empty($cart)) {
+            return redirect()->route('cart.index')->with('error', 'Keranjang belanja masih kosong.');
+        }
+
+        $sessionToken = $request->session()->get('checkout_token');
+        $submittedToken = $request->input('checkout_token');
+
+        if ($sessionToken && $submittedToken && !hash_equals((string) $sessionToken, (string) $submittedToken)) {
+            return redirect()
+                ->route('checkout.index')
+                ->with('error', 'Token checkout tidak valid atau sudah digunakan. Silakan coba lagi.');
+        }
+
+        $validated = $request->validated();
+
+        $shippingServices = $this->resolveShippingServices();
+        $selectedId = (int) ($validated['shipping_service_id'] ?? $request->input('shipping_service_id') ?? 0);
+        $selectedService = $shippingServices->firstWhere('id', $selectedId) ?? $shippingServices->first();
+
+        $shippingCourier = $selectedService->courier ?? 'JNE';
+        $shippingServiceName = $selectedService->service ?? 'REG';
+        $shippingEta = $selectedService->eta ?? '2-3 hari';
+        $shippingCost = $selectedService ? (float) ($selectedService->cost ?? 0) : 0.0;
+
+        $recipientPhone = $validated['phone']
+            ?? $validated['recipient_phone']
+            ?? $request->input('phone')
+            ?? '-';
+
+        $shippingAddress = $validated['address']
+            ?? $validated['shipping_address']
+            ?? $request->input('address')
+            ?? '-';
+
+        $order = DB::transaction(function () use (
+            $request,
+            $cart,
+            $validated,
+            $selectedId,
+            $shippingCourier,
+            $shippingServiceName,
+            $shippingEta,
+            $shippingCost,
+            $recipientPhone,
+            $shippingAddress
+        ) {
+            $products = Product::whereIn('id', array_keys($cart))
                 ->lockForUpdate()
                 ->get()
                 ->keyBy('id');
 
             $subtotal = 0;
-            foreach ($cart as $productId => $quantity) {
-                $product = $lockedProducts->get($productId);
-                if (! $product || ! $product->is_active || $quantity > $product->stock) {
-                    throw ValidationException::withMessages([
-                        'cart' => 'Stok berubah. Periksa kembali keranjang Anda.',
-                    ]);
+            $orderItemsData = [];
+
+            foreach ($cart as $productId => $itemData) {
+                $product = $products->get($productId);
+                if (!$product) {
+                    continue;
                 }
-                $subtotal += (float) $product->price * $quantity;
+
+                $quantity = is_array($itemData)
+                    ? (int) ($itemData['quantity'] ?? $itemData['qty'] ?? 1)
+                    : (int) $itemData;
+
+                if ($quantity <= 0) {
+                    continue;
+                }
+
+                if ($product->stock < $quantity) {
+                    abort(422, "Stok produk {$product->name} tidak mencukupi.");
+                }
+
+                $price = (float) $product->price;
+                $lineTotal = $price * $quantity;
+                $subtotal += $lineTotal;
+
+                $orderItemsData[] = [
+                    'product' => $product,
+                    'quantity' => $quantity,
+                    'price' => $price,
+                    'subtotal' => $lineTotal,
+                ];
             }
 
-            $code = 'ORD-' . now()->format('Ymd') . '-' . Str::upper(Str::random(6));
-            $order = Order::create([
-                'code' => $code,
-                'user_id' => $request->user()->id,
-                'shipping_service_id' => $shipping->id,
-                'recipient_name' => $request->string('recipient_name')->toString(),
-                'phone' => $request->string('phone')->toString(),
-                'address' => $request->string('address')->toString(),
-                'shipping_courier' => $shipping->courier,
-                'shipping_service' => $shipping->service,
-                'shipping_eta' => $shipping->eta,
-                'subtotal' => $subtotal,
-                'shipping_cost' => $shipping->cost,
-                'grand_total' => $subtotal + (float) $shipping->cost,
-                'status' => 'pending',
-                'ordered_at' => now(),
-            ]);
+            if (empty($orderItemsData)) {
+                abort(422, 'Tidak ada item valid di dalam keranjang.');
+            }
 
-            foreach ($cart as $productId => $quantity) {
-                $product = $lockedProducts->get($productId);
-                $lineTotal = (float) $product->price * $quantity;
-                $order->items()->create([
+            $orderCode = 'ORD-' . now()->format('YmdHis') . '-' . Str::upper(Str::random(4));
+            $grandTotal = $subtotal + $shippingCost;
+            $now = now();
+
+            $orderData = [
+                'code' => $orderCode,
+                'user_id' => $request->user()->id,
+                'shipping_service_id' => $selectedId > 0 ? $selectedId : ($selectedService->id ?? null),
+                'recipient_name' => $validated['recipient_name'] ?? $request->user()->name,
+                'phone' => $recipientPhone,
+                'address' => $shippingAddress,
+                'shipping_courier' => $shippingCourier,
+                'shipping_service' => $shippingServiceName,
+                'shipping_eta' => $shippingEta,
+                'subtotal' => $subtotal,
+                'shipping_cost' => $shippingCost,
+                'grand_total' => $grandTotal,
+                'status' => 'pending',
+                'ordered_at' => $now,
+            ];
+
+            if (Schema::hasTable('orders')) {
+                $columns = Schema::getColumnListing('orders');
+                $orderData = array_intersect_key($orderData, array_flip($columns));
+            }
+
+            $order = Order::create($orderData);
+
+            foreach ($orderItemsData as $item) {
+                /** @var \App\Models\Product $product */
+                $product = $item['product'];
+                $quantity = $item['quantity'];
+
+                $itemDataPayload = [
+                    'order_id' => $order->id,
                     'product_id' => $product->id,
                     'product_name' => $product->name,
-                    'price' => $product->price,
+                    'price' => $item['price'],
                     'quantity' => $quantity,
-                    'subtotal' => $lineTotal,
-                ]);
+                    'subtotal' => $item['subtotal'],
+                ];
+
+                if (Schema::hasTable('order_items')) {
+                    $itemColumns = Schema::getColumnListing('order_items');
+                    $itemDataPayload = array_intersect_key($itemDataPayload, array_flip($itemColumns));
+                }
+
+                OrderItem::create($itemDataPayload);
 
                 $product->decrement('stock', $quantity);
-                StockMovement::create([
+
+                $unitCost = (float) ($product->cost_price ?? $product->unit_cost ?? $product->price ?? 0);
+
+                $movementPayload = [
                     'product_id' => $product->id,
                     'user_id' => $request->user()->id,
                     'type' => 'OUT',
                     'quantity' => $quantity,
-                    'reference' => $code,
-                    'note' => 'Checkout pelanggan',
-                    'movement_at' => now(),
-                ]);
+                    'unit_cost' => $unitCost,
+                    'reference' => $orderCode,
+                    'note' => "Checkout order {$orderCode}",
+                    'movement_at' => $now,
+                ];
+
+                if (Schema::hasTable('stock_movements')) {
+                    $movementColumns = Schema::getColumnListing('stock_movements');
+                    $movementPayload = array_intersect_key($movementPayload, array_flip($movementColumns));
+                }
+
+                StockMovement::create($movementPayload);
             }
+
+            $request->session()->forget(['cart', 'checkout_token']);
 
             return $order;
         });
 
-        $request->session()->forget('cart');
+        return redirect()
+            ->route('orders.show', $order)
+            ->with('success', 'Pesanan berhasil dibuat dengan status pending.');
+    }
 
-        return redirect()->route('orders.show', $order)->with('success', 'Checkout berhasil. Pesanan menunggu validasi admin.');
+    private function resolveShippingServices()
+    {
+        if (class_exists(ShippingService::class) && Schema::hasTable('shipping_services')) {
+            $services = ShippingService::query()->get();
+            if ($services->isNotEmpty()) {
+                return $services;
+            }
+        }
+
+        return collect([
+            (object) [
+                'id' => 1,
+                'courier' => 'JNE',
+                'service' => 'REG',
+                'eta' => '2-3 hari',
+                'cost' => 15000,
+            ],
+            (object) [
+                'id' => 2,
+                'courier' => 'J&T',
+                'service' => 'EZ',
+                'eta' => '2-3 hari',
+                'cost' => 14000,
+            ],
+            (object) [
+                'id' => 3,
+                'courier' => 'SiCepat',
+                'service' => 'BEST',
+                'eta' => '1-2 hari',
+                'cost' => 13000,
+            ],
+        ]);
     }
 }
