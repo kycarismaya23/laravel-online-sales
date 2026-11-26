@@ -1,42 +1,58 @@
 <?php
 
-use App\Http\Controllers\Admin\CategoryController;
-use App\Http\Controllers\Admin\ProductController;
-use App\Http\Controllers\AuthController;
-use App\Http\Controllers\CartController;
-use App\Http\Controllers\CheckoutController;
-use App\Http\Controllers\CustomerOrderController;
-use App\Http\Controllers\ProductCatalogController;
-use Illuminate\Support\Facades\Route;
+use App\Http\Controllers\Admin\CategoryController; //[cite: 1, 2]
+use App\Http\Controllers\Admin\DashboardController; //[cite: 1, 2]
+use App\Http\Controllers\Admin\OrderController as AdminOrderController; //[cite: 1, 2]
+use App\Http\Controllers\Admin\ProductController as AdminProductController; //[cite: 1, 2]
+use App\Http\Controllers\Admin\ShippingServiceController; //[cite: 1, 2]
+use App\Http\Controllers\Admin\StockController; //[cite: 1, 2]
+use App\Http\Controllers\AuthController; //[cite: 1, 2]
+use App\Http\Controllers\CartController; //[cite: 1, 2]
+use App\Http\Controllers\CheckoutController; //[cite: 1, 2]
+use App\Http\Controllers\CustomerOrderController; //[cite: 1, 2]
+use App\Http\Controllers\ProductCatalogController; //[cite: 1, 2]
+use Illuminate\Support\Facades\Route; //[cite: 1, 2]
 
-Route::get('/', [ProductCatalogController::class, 'index'])->name('shop.index');
-Route::get('/produk/{product:slug}', [ProductCatalogController::class, 'show'])->name('shop.show');
+Route::get('/', [ProductCatalogController::class, 'index'])->name('shop.index'); //[cite: 1, 2]
+Route::get('/produk/{product:slug}', [ProductCatalogController::class, 'show'])->name('shop.show'); //[cite: 1, 2]
 
-Route::middleware('guest')->group(function () {
-    Route::get('/login', [AuthController::class, 'showLogin'])->name('login');
-    Route::post('/login', [AuthController::class, 'login'])->name('login.store');
-    Route::get('/register', [AuthController::class, 'showRegister'])->name('register');
-    Route::post('/register', [AuthController::class, 'register'])->name('register.store');
-});
+Route::middleware('guest')->group(function () { //[cite: 1, 2]
+    Route::get('/login', [AuthController::class, 'showLogin'])->name('login'); //[cite: 1, 2]
+    Route::post('/login', [AuthController::class, 'login'])->name('login.store'); //[cite: 1, 2]
+    Route::get('/register', [AuthController::class, 'showRegister'])->name('register'); //[cite: 1, 2]
+    Route::post('/register', [AuthController::class, 'register'])->name('register.store'); //[cite: 1, 2]
+}); //[cite: 1, 2]
 
-Route::post('/logout', [AuthController::class, 'logout'])->middleware('auth')->name('logout');
+Route::post('/logout', [AuthController::class, 'logout'])->middleware('auth')->name('logout'); //[cite: 1, 2]
 
-Route::middleware(['auth', 'role:customer'])->group(function () {
-    Route::get('/keranjang', [CartController::class, 'index'])->name('cart.index');
-    Route::post('/keranjang/{product}', [CartController::class, 'store'])->name('cart.store');
-    Route::patch('/keranjang/{product}', [CartController::class, 'update'])->name('cart.update');
-    Route::delete('/keranjang/{product}', [CartController::class, 'destroy'])->name('cart.destroy');
+Route::middleware(['auth', 'role:customer'])->group(function () { //[cite: 1, 2]
+    Route::get('/keranjang', [CartController::class, 'index'])->name('cart.index'); //[cite: 1, 2]
+    Route::post('/keranjang/{product}', [CartController::class, 'store'])->name('cart.store'); //[cite: 1, 2]
+    Route::patch('/keranjang/{product}', [CartController::class, 'update'])->name('cart.update'); //[cite: 1, 2]
+    Route::delete('/keranjang/{product}', [CartController::class, 'destroy'])->name('cart.destroy'); //[cite: 1, 2]
+    Route::get('/checkout', [CheckoutController::class, 'index'])->name('checkout.index'); //[cite: 1, 2]
+    Route::post('/checkout', [CheckoutController::class, 'store'])->name('checkout.store'); //[cite: 1, 2]
+    Route::get('/pesanan', [CustomerOrderController::class, 'index'])->name('orders.index'); //[cite: 1, 2]
+    Route::get('/pesanan/{order}', [CustomerOrderController::class, 'show'])->name('orders.show'); //[cite: 1, 2]
+}); //[cite: 1, 2]
 
-    Route::get('/checkout', [CheckoutController::class, 'index'])->name('checkout.index');
-    Route::post('/checkout', [CheckoutController::class, 'store'])->name('checkout.store');
-    Route::get('/pesanan', [CustomerOrderController::class, 'index'])->name('orders.index');
-    Route::get('/pesanan/{order}', [CustomerOrderController::class, 'show'])->name('orders.show');
-});
-
-Route::prefix('admin')->name('admin.')->middleware(['auth', 'role:admin'])->group(function () {
-    Route::get('/categories', [CategoryController::class, 'index'])->name('categories.index');
-    Route::post('/categories', [CategoryController::class, 'store'])->name('categories.store');
-    Route::put('/categories/{category}', [CategoryController::class, 'update'])->name('categories.update');
-    Route::delete('/categories/{category}', [CategoryController::class, 'destroy'])->name('categories.destroy');
-    Route::resource('products', ProductController::class)->except(['show']);
-});
+Route::prefix('admin')->name('admin.')->middleware(['auth', 'role:admin'])->group(function () { //[cite: 1, 2]
+    Route::get('/', [DashboardController::class, 'index'])->name('dashboard'); //[cite: 1, 2]
+    Route::get('/categories', [CategoryController::class, 'index'])->name('categories.index'); //[cite: 1, 2]
+    Route::post('/categories', [CategoryController::class, 'store'])->name('categories.store'); //[cite: 1, 2]
+    Route::put('/categories/{category}', [CategoryController::class, 'update'])->name('categories.update'); //[cite: 1, 2]
+    Route::delete('/categories/{category}', [CategoryController::class, 'destroy'])->name('categories.destroy'); //[cite: 1, 2]
+    Route::resource('products', AdminProductController::class)->except('show'); //[cite: 1, 2]
+    Route::get('/stock', [StockController::class, 'index'])->name('stock.index'); //[cite: 1, 2]
+    Route::get('/stock/create', [StockController::class, 'create'])->name('stock.create'); //[cite: 1, 2]
+    Route::post('/stock', [StockController::class, 'store'])->name('stock.store'); //[cite: 1, 2]
+    Route::get('/shipping', [ShippingServiceController::class, 'index'])->name('shipping.index'); //[cite: 1, 2]
+    Route::post('/shipping', [ShippingServiceController::class, 'store'])->name('shipping.store'); //[cite: 1, 2]
+    Route::put('/shipping/{shippingService}', [ShippingServiceController::class, 'update'])->name('shipping.update'); //[cite: 1, 2]
+    Route::delete('/shipping/{shippingService}', [ShippingServiceController::class, 'destroy'])->name('shipping.destroy'); //[cite: 1, 2]
+    Route::get('/orders', [AdminOrderController::class, 'index'])->name('orders.index'); //[cite: 1, 2]
+    Route::get('/orders/{order}', [AdminOrderController::class, 'show'])->name('orders.show'); //[cite: 1, 2]
+    Route::patch('/orders/{order}/confirm', [AdminOrderController::class, 'confirm'])->name('orders.confirm'); //[cite: 1, 2]
+    Route::patch('/orders/{order}/status', [AdminOrderController::class, 'updateStatus'])->name('orders.status'); //[cite: 1, 2]
+    Route::patch('/orders/{order}/cancel', [AdminOrderController::class, 'cancel'])->name('orders.cancel'); //[cite: 1, 2]
+}); //[cite: 1, 2]
